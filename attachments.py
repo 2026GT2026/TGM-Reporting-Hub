@@ -17,6 +17,9 @@ _MAX_UNZIPPED = 60 * 1024 * 1024           # refuse Word files that unpack far l
 
 ALLOWED_EXTENSIONS = (".pdf", ".docx", ".png", ".jpg", ".jpeg", ".gif", ".webp")
 
+MAX_AUDIO_BYTES = 25 * 1024 * 1024         # 25 MB per voice recording
+AUDIO_EXTENSIONS = (".mp3", ".m4a", ".mp4", ".wav", ".ogg", ".oga", ".opus", ".webm", ".aac")
+
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -57,6 +60,30 @@ def check_upload(filename, data):
         except zipfile.BadZipFile:
             pass
     return None, "That file doesn't look like what its name says. Re-save it and upload it again."
+
+
+def check_audio(filename, data):
+    """Same idea as check_upload, for voice recordings."""
+    name = (filename or "").lower()
+    if not name.endswith(AUDIO_EXTENSIONS):
+        return None, "Voice recordings must be MP3, M4A, WAV, OGG, OPUS, WEBM or AAC."
+    if not data:
+        return None, "That voice recording is empty."
+    if len(data) > MAX_AUDIO_BYTES:
+        return None, "That voice recording is larger than 25 MB. Make it shorter or smaller."
+    if name.endswith(".webm") and data.startswith(b"\x1a\x45\xdf\xa3"):
+        return "audio/webm", None
+    if name.endswith((".ogg", ".oga", ".opus")) and data.startswith(b"OggS"):
+        return "audio/ogg", None
+    if name.endswith(".wav") and data[:4] == b"RIFF" and data[8:12] == b"WAVE":
+        return "audio/wav", None
+    if name.endswith((".m4a", ".mp4")) and data[4:8] == b"ftyp":
+        return "audio/mp4", None
+    if name.endswith(".mp3") and (data.startswith(b"ID3") or (data[0] == 0xFF and data[1:2] and data[1] & 0xE0 == 0xE0)):
+        return "audio/mpeg", None
+    if name.endswith(".aac") and data[0] == 0xFF and data[1:2] and data[1] & 0xF0 == 0xF0:
+        return "audio/aac", None
+    return None, "That recording doesn't look like what its name says. Re-save it and upload it again."
 
 
 def _xml(z, name):

@@ -841,7 +841,10 @@ def with_type_labels(items):
     labels = {"application/pdf": "PDF", attachments.DOCX_MIME: "Word"}
     for a in items:
         mime = a.get("mime") or ""
-        a["type_label"] = labels.get(mime) or ("Image" if mime.startswith("image/") else "Typed")
+        label = labels.get(mime) or ("Image" if mime.startswith("image/") else "")
+        if a.get("audio_filename"):
+            label = f"{label} + Voice" if label else "Voice"
+        a["type_label"] = label or "Typed"
     return items
 
 def _attachment_back(a):
@@ -868,10 +871,17 @@ def attachment_upload():
     typed      = request.form.get("typed_text", "").strip()
     meeting    = request.form.get("meeting_date", "").strip()
     upload     = request.files.get("file")
+    voice      = request.files.get("audio") if kind == "minutes" else None
     if kind not in ("flowchart", "minutes"):
         flash("Unknown upload type.", "error")
         return redirect(url_for("dashboard"))
-    if project_id and not any(p["id"] == project_id for p in load_projects()):
+    # Minutes may cover several projects; a flowchart belongs to exactly one
+    project_ids = []
+    if kind == "minutes":
+        project_ids = list(dict.fromkeys(i for i in request.form.getlist("project_ids") if i))
+        project_id = ""
+    known = {p["id"] for p in load_projects()} if (project_id or project_ids) else set()
+    if any(i not in known for i in project_ids + ([project_id] if project_id else [])):
         flash("Project not found.", "error")
         return redirect(url_for("projects_list"))
     if kind == "flowchart" and not project_id:
@@ -885,28 +895,35 @@ def attachment_upload():
         content = upload.read(attachments.MAX_UPLOAD_BYTES + 1)
         filename = os.path.basename(upload.filename.replace("\\", "/"))[-200:]
         mime, problem = attachments.check_upload(filename, content)
+    audio_name, audio_mime, audio = None, None, None
+    if not problem and voice and voice.filename:
+        audio = voice.read(attachments.MAX_AUDIO_BYTES + 1)
+        audio_name = os.path.basename(voice.filename.replace("\\", "/"))[-200:]
+        audio_mime, problem = attachments.check_audio(audio_name, audio)
     if not problem and not title:
         problem = "Give it a title."
-    if not problem and not content and not typed:
-        problem = "Choose a file or type the content."
+    if not problem and not content and not typed and not audio:
+        problem = ("Choose a file, add a voice recording or type the content." if kind == "minutes"
+                   else "Choose a file or type the content.")
     if not problem and meeting and not try_parse_date(meeting):
         problem = "Enter a valid meeting date."
     if problem:
         flash(problem, "error")
         # Typed text is also kept as a draft in the browser; only small values go in the cookie
-        session["attach_values"] = {"title": title, "meeting_date": meeting, "project_id": project_id}
+        session["attach_values"] = {"title": title, "meeting_date": meeting, "project_ids": project_ids}
         return redirect(back)
 
     db.add_attachment({
         "id": uuid.uuid4().hex[:12], "kind": kind, "project_id": project_id or None,
         "title": title, "meeting_date": meeting if kind == "minutes" else None,
         "typed_text": typed or None, "filename": filename, "mime": mime, "content": content,
+        "audio_filename": audio_name, "audio_mime": audio_mime, "audio": audio,
         "uploaded_by": session["user"]["name"],
         "uploaded_at": datetime.now().isoformat(timespec="seconds"),
-    })
+    }, project_ids)
     what = "meeting minutes" if kind == "minutes" else "flowchart"
     db.log_audit(session["user"]["name"], f"Uploaded {what}",
-                 title + (f" ({project_id})" if project_id else ""))
+                 title + (f" ({', '.join(project_ids or [project_id])})" if project_ids or project_id else ""))
     flash(f"Saved {what}: {title}", "success")
     return redirect(back + ("?saved=" + kind))
 
@@ -923,7 +940,8 @@ def attachment_view(attachment_id):
             docx_html = attachments.docx_to_html(db.get_attachment(attachment_id, with_content=True)["content"])
         except Exception:
             app.logger.exception("Word preview failed for %s", attachment_id)
-    project_name = next((p["name"] for p in load_projects() if p["id"] == a.get("project_id")), None)
+    names = {p["id"]: p["name"] for p in load_projects()}
+    project_name = ", ".join(names.get(i, i) for i in a["project_ids"])
     return render_template("attachment_view.html", a=a, docx_html=docx_html,
                            project_name=project_name, back_url=_attachment_back(a))
 
@@ -937,6 +955,19 @@ def attachment_file(attachment_id):
     download = bool(request.args.get("download")) or a["mime"] == attachments.DOCX_MIME
     resp = send_file(io.BytesIO(a["content"]), mimetype=a["mime"],
                      as_attachment=download, download_name=a["filename"])
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Cache-Control"] = "private, no-store"
+    return resp
+
+@app.route("/attachments/<attachment_id>/audio")
+@login_required
+def attachment_audio(attachment_id):
+    a = db.get_attachment_audio(attachment_id)
+    if not a or not a.get("audio"):
+        return "Recording not found.", 404
+    # send_file answers "range" requests, which some browsers need to play and seek audio
+    resp = send_file(io.BytesIO(a["audio"]), mimetype=a["audio_mime"], conditional=True,
+                     as_attachment=bool(request.args.get("download")), download_name=a["audio_filename"])
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Cache-Control"] = "private, no-store"
     return resp

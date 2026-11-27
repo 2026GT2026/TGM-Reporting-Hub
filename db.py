@@ -165,9 +165,17 @@ _SCHEMA = [
             filename      VARCHAR(255),
             mime          VARCHAR(120),
             content       LONGBLOB,
+            audio_filename VARCHAR(255),
+            audio_mime    VARCHAR(120),
+            audio         LONGBLOB,
             uploaded_by   VARCHAR(120) NOT NULL,
             uploaded_at   VARCHAR(32) NOT NULL,
             INDEX idx_attach_kind (kind, project_id)
+        ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci""",
+    """CREATE TABLE IF NOT EXISTS attachment_projects (
+            attachment_id VARCHAR(64) NOT NULL,
+            project_id    VARCHAR(64) NOT NULL,
+            PRIMARY KEY (attachment_id, project_id)
         ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci""",
     """CREATE TABLE IF NOT EXISTS changes (
             id           VARCHAR(64) PRIMARY KEY,
@@ -264,6 +272,22 @@ def _run_migrations(cur):
             cur.execute(stmt)
         except Exception:
             pass
+    for stmt in [
+        "ALTER TABLE attachments ADD COLUMN audio_filename VARCHAR(255)",
+        "ALTER TABLE attachments ADD COLUMN audio_mime VARCHAR(120)",
+        "ALTER TABLE attachments ADD COLUMN audio LONGBLOB",
+    ]:
+        try:
+            cur.execute(stmt)
+        except Exception:
+            pass
+    # Minutes can belong to several projects: move any single link into the link table
+    try:
+        cur.execute("INSERT IGNORE INTO attachment_projects (attachment_id, project_id) "
+                    "SELECT id, project_id FROM attachments WHERE kind='minutes' AND project_id IS NOT NULL")
+        cur.execute("UPDATE attachments SET project_id=NULL WHERE kind='minutes' AND project_id IS NOT NULL")
+    except Exception:
+        pass
     try:
         cur.execute("ALTER TABLE projects ADD COLUMN secondary_owner TEXT")
     except Exception:
@@ -470,16 +494,34 @@ def count_audit_log():
 # One row at a time (never the whole-table replace used above), and lists never
 # read the file contents.
 _ATTACH_LIST = ("id, kind, project_id, title, meeting_date, filename, mime, "
-                "uploaded_by, uploaded_at")
+                "audio_filename, audio_mime, uploaded_by, uploaded_at")
 
 
-def add_attachment(row):
+def _add_project_ids(cur, rows):
+    """Gives each row a "project_ids" list (flowcharts have one, minutes any number)."""
+    for r in rows:
+        r["project_ids"] = [r["project_id"]] if r.get("project_id") else []
+    by_id = {r["id"]: r for r in rows}
+    if by_id:
+        marks = ", ".join(["%s"] * len(by_id))
+        cur.execute(f"SELECT attachment_id, project_id FROM attachment_projects "
+                    f"WHERE attachment_id IN ({marks}) ORDER BY project_id", tuple(by_id))
+        for link in cur.fetchall():
+            by_id[link["attachment_id"]]["project_ids"].append(link["project_id"])
+    return rows
+
+
+def add_attachment(row, project_ids=()):
     cols = ["id", "kind", "project_id", "title", "meeting_date", "typed_text",
-            "filename", "mime", "content", "uploaded_by", "uploaded_at"]
+            "filename", "mime", "content", "audio_filename", "audio_mime", "audio",
+            "uploaded_by", "uploaded_at"]
     with _db() as (conn, cur):
         cur.execute(f"INSERT INTO attachments ({', '.join(cols)}) "
                     f"VALUES ({', '.join(['%s'] * len(cols))})",
                     tuple(row.get(c) for c in cols))
+        for pid in project_ids:
+            cur.execute("INSERT INTO attachment_projects (attachment_id, project_id) VALUES (%s, %s)",
+                        (row["id"], pid))
 
 
 def list_attachments(kind, project_id=None, limit=500, offset=0):
@@ -490,7 +532,7 @@ def list_attachments(kind, project_id=None, limit=500, offset=0):
     with _db() as (conn, cur):
         cur.execute(f"SELECT {_ATTACH_LIST} FROM attachments WHERE {where} "
                     "ORDER BY uploaded_at DESC LIMIT %s OFFSET %s", (*args, limit, offset))
-        return list(cur.fetchall())
+        return _add_project_ids(cur, list(cur.fetchall()))
 
 
 def count_attachments(kind):
@@ -503,21 +545,30 @@ def get_attachment(attachment_id, with_content=False):
     cols = _ATTACH_LIST + ", typed_text" + (", content" if with_content else "")
     with _db() as (conn, cur):
         cur.execute(f"SELECT {cols} FROM attachments WHERE id=%s", (attachment_id,))
+        row = cur.fetchone()
+        return _add_project_ids(cur, [row])[0] if row else None
+
+
+def get_attachment_audio(attachment_id):
+    with _db() as (conn, cur):
+        cur.execute("SELECT audio, audio_mime, audio_filename FROM attachments WHERE id=%s", (attachment_id,))
         return cur.fetchone()
 
 
 def delete_attachment(attachment_id):
     with _db() as (conn, cur):
+        cur.execute("DELETE FROM attachment_projects WHERE attachment_id=%s", (attachment_id,))
         cur.execute("DELETE FROM attachments WHERE id=%s", (attachment_id,))
 
 
 def move_project_attachments(old_id, new_id):
     with _db() as (conn, cur):
         cur.execute("UPDATE attachments SET project_id=%s WHERE project_id=%s", (new_id, old_id))
+        cur.execute("UPDATE IGNORE attachment_projects SET project_id=%s WHERE project_id=%s", (new_id, old_id))
 
 
 def remove_project_attachments(project_id):
     """On project delete: its flowcharts go; meeting minutes are kept, just unlinked."""
     with _db() as (conn, cur):
         cur.execute("DELETE FROM attachments WHERE project_id=%s AND kind='flowchart'", (project_id,))
-        cur.execute("UPDATE attachments SET project_id=NULL WHERE project_id=%s", (project_id,))
+        cur.execute("DELETE FROM attachment_projects WHERE project_id=%s", (project_id,))

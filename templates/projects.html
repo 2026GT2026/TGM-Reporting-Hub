@@ -43,6 +43,7 @@
     <span>Secondary Owner: {{ p.secondary_owner or "-" }}</span>
     <span>{{ p.percent_complete }}% complete</span>
     <span>Deadline: {{ p.deadline }}</span>
+    <a href="{{ url_for('project_detail', project_id=p.id) }}#flowchart" class="btn btn-teal btn-sm">Flowchart</a>
     {% if current_user.role == 'admin' %}
     <a href="{{ url_for('project_edit', project_id=p.id) }}" class="btn btn-outline btn-sm">Edit</a>
     {% endif %}

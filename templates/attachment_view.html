@@ -16,6 +16,14 @@
     {% if a.filename %} &middot; {{ a.filename }}{% endif %}
   </div>
 
+  {% if a.audio_filename %}
+  <div style="margin-bottom:1rem;">
+    <div class="detail-label">Voice recording</div>
+    <audio controls preload="metadata" src="{{ url_for('attachment_audio', attachment_id=a.id) }}" style="width:100%; max-width:460px;"></audio>
+    <div><a href="{{ url_for('attachment_audio', attachment_id=a.id, download=1) }}" class="btn btn-outline btn-sm" style="margin-top:0.3rem;">Download recording</a></div>
+  </div>
+  {% endif %}
+
   {% if a.typed_text %}
   <div style="white-space:pre-wrap; font-size:0.9rem; line-height:1.6; margin-bottom:1rem;">{{ a.typed_text }}</div>
   {% endif %}
