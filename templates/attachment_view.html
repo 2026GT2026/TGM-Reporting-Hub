@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Reportly: {{ a.title }}{% endblock %}
+{% block page_title %}{{ a.title }}{% endblock %}
+{% block page_sub %}Uploaded by {{ a.uploaded_by }} on {{ a.uploaded_at[:16].replace('T', ' ') }}{% endblock %}
+{% block topbar_actions %}
+  <a href="{{ back_url }}" class="btn btn-outline btn-sm">&larr; Back</a>
+  {% if a.filename %}<a href="{{ url_for('attachment_file', attachment_id=a.id, download=1) }}" class="btn btn-teal btn-sm">Download</a>{% endif %}
+{% endblock %}
+
+{% block content %}
+<div class="card">
+  <div style="font-size:0.78rem; color:#64748B; margin-bottom:0.8rem;">
+    {{ 'Meeting minutes' if a.kind == 'minutes' else 'Flowchart' }}
+    {% if project_name %} &middot; {{ project_name }}{% endif %}
+    {% if a.meeting_date %} &middot; Meeting date {{ a.meeting_date }}{% endif %}
+    {% if a.filename %} &middot; {{ a.filename }}{% endif %}
+  </div>
+
+  {% if a.typed_text %}
+  <div style="white-space:pre-wrap; font-size:0.9rem; line-height:1.6; margin-bottom:1rem;">{{ a.typed_text }}</div>
+  {% endif %}
+
+  {% if a.mime and a.mime.startswith('image/') %}
+  <img src="{{ url_for('attachment_file', attachment_id=a.id) }}" alt="{{ a.title }}" style="max-width:100%; height:auto; border:1px solid #E2E8F0; border-radius:8px;">
+  {% elif a.mime == 'application/pdf' %}
+  <iframe src="{{ url_for('attachment_file', attachment_id=a.id) }}" title="{{ a.title }}" style="width:100%; height:78vh; border:1px solid #E2E8F0; border-radius:8px;"></iframe>
+  <p style="font-size:0.76rem; color:#64748B; margin-top:0.5rem;">Preview not showing (common on phones)? <a href="{{ url_for('attachment_file', attachment_id=a.id) }}" target="_blank">Open the PDF</a>.</p>
+  {% elif docx_html %}
+  <iframe sandbox="" srcdoc="{{ docx_html }}" title="{{ a.title }}" style="width:100%; height:78vh; border:1px solid #E2E8F0; border-radius:8px; background:#fff;"></iframe>
+  <p style="font-size:0.76rem; color:#64748B; margin-top:0.5rem;">This is a reading preview of the Word file. Download it to see the exact layout and any drawn shapes.</p>
+  {% elif a.filename %}
+  <p style="color:#B91C1C; font-size:0.85rem;">This file couldn't be previewed. Download it to open it.</p>
+  {% endif %}
+</div>
+{% endblock %}

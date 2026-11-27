@@ -464,6 +464,9 @@ th.sortable-th[data-sort-dir] .sort-indicator { color: var(--teal); font-weight:
       <a href="{{ url_for('todos_list') }}" class="nav-link {% if request.endpoint in ['todos_list','todo_new','todo_edit'] %}active{% endif %}">
         ☑ To Do
       </a>
+      <a href="{{ url_for('minutes_list') }}" class="nav-link {% if request.endpoint=='minutes_list' %}active{% endif %}">
+        ✍ Meeting Minutes
+      </a>
       {% if current_user.role == 'admin' %}
       <a href="{{ url_for('team') }}" class="nav-link {% if request.endpoint=='team' %}active{% endif %}">
         ◈ Team Overview
@@ -635,7 +638,15 @@ document.querySelectorAll('.alert').forEach(a => setTimeout(() => { a.style.tran
 // Sign out after 30 minutes with no mouse, keyboard, scroll or touch activity
 (function () {
   var t;
-  function reset() { clearTimeout(t); t = setTimeout(function () { location.href = '/logout'; }, 30 * 60 * 1000); }
+  var lastPing = Date.now();
+  function reset() {
+    clearTimeout(t); t = setTimeout(function () { location.href = '/logout'; }, 30 * 60 * 1000);
+    // Tell the server the user is still active (at most every 5 minutes)
+    if (Date.now() - lastPing > 5 * 60 * 1000) {
+      lastPing = Date.now();
+      try { fetch('/keep-alive', {method: 'POST'}); } catch (e) {}
+    }
+  }
   ['mousemove','mousedown','keydown','scroll','touchstart','click'].forEach(function (e) {
     document.addEventListener(e, reset, {passive: true});
   });

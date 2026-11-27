@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% from "_pager.html" import pager %}
+{% from "_attach.html" import upload_form, item_list, form_script with context %}
+{% block title %}Reportly: Meeting Minutes{% endblock %}
+{% block page_title %}Meeting Minutes{% endblock %}
+{% block page_sub %}{{ pg.total }} record(s), newest first{% endblock %}
+
+{% block content %}
+<div class="card">
+  <div class="section-bar has-icon">
+    <div class="section-icon">⇧</div>
+    <div>
+      <div class="card-title">Add Minutes</div>
+      <div class="card-sub">Upload a file or type the minutes. Your name and the time are recorded.</div>
+    </div>
+  </div>
+  {{ upload_form('minutes', projects=projects, values=values) }}
+</div>
+
+<div class="card">
+  <div class="section-bar has-icon">
+    <div class="section-icon">▤</div>
+    <div><div class="card-title">Saved Minutes</div></div>
+  </div>
+  {% if not items %}
+  <p style="color:#64748B; font-size:0.84rem;">No minutes saved yet.</p>
+  {% else %}
+  {{ item_list(items, project_names) }}
+  {{ pager(pg) }}
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}{{ form_script() }}{% endblock %}

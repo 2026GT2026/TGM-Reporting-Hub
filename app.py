@@ -13,6 +13,7 @@ from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openai import OpenAI
 
 import db
+import attachments
 import import_todos
 from import_projects import import_projects as parse_projects_workbook
 from import_daily_log import import_daily_logs
@@ -751,7 +752,9 @@ def project_detail(project_id):
         [c for c in load_changes() if c["project_id"]==project_id],
         key=lambda c: c["added_at"], reverse=True
     )
+    flowcharts = with_type_labels(db.list_attachments("flowchart", project_id))
     return render_template("project_detail.html", project=project, changes=changes,
+                           flowcharts=flowcharts, values=session.pop("attach_values", None),
                            project_status_badge=project_status_badge,
                            change_status_badge=change_status_badge)
 
@@ -797,6 +800,7 @@ def project_edit(project_id):
                 if c["project_id"] == project_id:
                     c["project_id"] = new_id
             save_changes(changes)
+            db.move_project_attachments(project_id, new_id)
 
         detail = f"{project_id} -> {new_id}" if new_id != project_id else new_id
         db.log_audit(session["user"]["name"], "Updated project", f"{detail} ({p['name']})")
@@ -817,6 +821,7 @@ def project_delete(project_id):
     name = projects[idx]["name"]
     del projects[idx]
     save_projects(projects)
+    db.remove_project_attachments(project_id)
 
     changes = load_changes()
     remaining = [c for c in changes if c["project_id"] != project_id]
@@ -830,6 +835,134 @@ def project_delete(project_id):
     msg += f" and its {removed} logged change(s)." if removed else "."
     flash(msg, "success")
     return redirect(url_for("projects_list"))
+
+# ── Flowcharts and meeting minutes ─────────────────────────────────────────────
+def with_type_labels(items):
+    labels = {"application/pdf": "PDF", attachments.DOCX_MIME: "Word"}
+    for a in items:
+        mime = a.get("mime") or ""
+        a["type_label"] = labels.get(mime) or ("Image" if mime.startswith("image/") else "Typed")
+    return items
+
+def _attachment_back(a):
+    if a["kind"] == "flowchart" and a.get("project_id"):
+        return url_for("project_detail", project_id=a["project_id"])
+    return url_for("minutes_list")
+
+@app.route("/minutes")
+@login_required
+def minutes_list():
+    projects = load_projects()
+    pg = page_info(db.count_attachments("minutes"), 10)
+    items = with_type_labels(db.list_attachments("minutes", limit=pg["per_page"], offset=pg["offset"]))
+    return render_template("minutes.html", items=items, pg=pg, projects=projects,
+                           project_names={p["id"]: p["name"] for p in projects},
+                           values=session.pop("attach_values", None))
+
+@app.route("/attachments/upload", methods=["POST"])
+@login_required
+def attachment_upload():
+    kind       = request.form.get("kind", "")
+    project_id = request.form.get("project_id", "").strip()
+    title      = request.form.get("title", "").strip()[:200]
+    typed      = request.form.get("typed_text", "").strip()
+    meeting    = request.form.get("meeting_date", "").strip()
+    upload     = request.files.get("file")
+    if kind not in ("flowchart", "minutes"):
+        flash("Unknown upload type.", "error")
+        return redirect(url_for("dashboard"))
+    if project_id and not any(p["id"] == project_id for p in load_projects()):
+        flash("Project not found.", "error")
+        return redirect(url_for("projects_list"))
+    if kind == "flowchart" and not project_id:
+        flash("A flowchart has to belong to a project.", "error")
+        return redirect(url_for("projects_list"))
+    back = (url_for("project_detail", project_id=project_id) if kind == "flowchart"
+            else url_for("minutes_list"))
+
+    filename, mime, content, problem = None, None, None, None
+    if upload and upload.filename:
+        content = upload.read(attachments.MAX_UPLOAD_BYTES + 1)
+        filename = os.path.basename(upload.filename.replace("\\", "/"))[-200:]
+        mime, problem = attachments.check_upload(filename, content)
+    if not problem and not title:
+        problem = "Give it a title."
+    if not problem and not content and not typed:
+        problem = "Choose a file or type the content."
+    if not problem and meeting and not try_parse_date(meeting):
+        problem = "Enter a valid meeting date."
+    if problem:
+        flash(problem, "error")
+        # Typed text is also kept as a draft in the browser; only small values go in the cookie
+        session["attach_values"] = {"title": title, "meeting_date": meeting, "project_id": project_id}
+        return redirect(back)
+
+    db.add_attachment({
+        "id": uuid.uuid4().hex[:12], "kind": kind, "project_id": project_id or None,
+        "title": title, "meeting_date": meeting if kind == "minutes" else None,
+        "typed_text": typed or None, "filename": filename, "mime": mime, "content": content,
+        "uploaded_by": session["user"]["name"],
+        "uploaded_at": datetime.now().isoformat(timespec="seconds"),
+    })
+    what = "meeting minutes" if kind == "minutes" else "flowchart"
+    db.log_audit(session["user"]["name"], f"Uploaded {what}",
+                 title + (f" ({project_id})" if project_id else ""))
+    flash(f"Saved {what}: {title}", "success")
+    return redirect(back + ("?saved=" + kind))
+
+@app.route("/attachments/<attachment_id>")
+@login_required
+def attachment_view(attachment_id):
+    a = db.get_attachment(attachment_id)
+    if not a:
+        flash("That upload no longer exists.", "error")
+        return redirect(url_for("minutes_list"))
+    docx_html = None
+    if a.get("mime") == attachments.DOCX_MIME:
+        try:
+            docx_html = attachments.docx_to_html(db.get_attachment(attachment_id, with_content=True)["content"])
+        except Exception:
+            app.logger.exception("Word preview failed for %s", attachment_id)
+    project_name = next((p["name"] for p in load_projects() if p["id"] == a.get("project_id")), None)
+    return render_template("attachment_view.html", a=a, docx_html=docx_html,
+                           project_name=project_name, back_url=_attachment_back(a))
+
+@app.route("/attachments/<attachment_id>/file")
+@login_required
+def attachment_file(attachment_id):
+    a = db.get_attachment(attachment_id, with_content=True)
+    if not a or not a.get("content"):
+        return "File not found.", 404
+    # Word files always download; PDFs and images may show inside the page
+    download = bool(request.args.get("download")) or a["mime"] == attachments.DOCX_MIME
+    resp = send_file(io.BytesIO(a["content"]), mimetype=a["mime"],
+                     as_attachment=download, download_name=a["filename"])
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Cache-Control"] = "private, no-store"
+    return resp
+
+@app.route("/attachments/<attachment_id>/delete", methods=["POST"])
+@login_required
+def attachment_delete(attachment_id):
+    a = db.get_attachment(attachment_id)
+    if not a:
+        flash("That upload no longer exists.", "error")
+        return redirect(url_for("minutes_list"))
+    user = session["user"]
+    if user.get("role") != "admin" and user["name"] != a["uploaded_by"]:
+        flash("Only the person who uploaded it or an admin can delete it.", "error")
+        return redirect(_attachment_back(a))
+    db.delete_attachment(attachment_id)
+    db.log_audit(user["name"], "Deleted upload", f"{a['title']} (uploaded by {a['uploaded_by']})")
+    flash("Deleted.", "success")
+    return redirect(_attachment_back(a))
+
+@app.route("/keep-alive", methods=["POST"])
+@login_required
+def keep_alive():
+    """Called while someone is actively typing, so a long entry isn't lost to the
+    30-minute sign-out."""
+    return "", 204
 
 @app.route("/changes")
 @login_required

@@ -1,0 +1,92 @@
+{# Upload form and list shared by project flowcharts and meeting minutes #}
+
+{% macro upload_form(kind, project_id='', projects=none, values=none) %}
+{% set v = values or {} %}
+<form method="POST" action="{{ url_for('attachment_upload') }}" enctype="multipart/form-data" class="attach-form">
+  <input type="hidden" name="kind" value="{{ kind }}">
+  {% if projects is none %}<input type="hidden" name="project_id" value="{{ project_id }}">{% endif %}
+  <div class="form-row">
+    <div class="form-group">
+      <label class="form-label">Title</label>
+      <input type="text" name="title" class="form-control" maxlength="200" required value="{{ v.get('title', '') }}"
+             placeholder="{{ 'e.g. Weekly team meeting' if kind == 'minutes' else 'e.g. Sign-up flow' }}">
+    </div>
+    {% if kind == 'minutes' %}
+    <div class="form-group">
+      <label class="form-label">Meeting Date</label>
+      <input type="date" name="meeting_date" class="form-control" value="{{ v.get('meeting_date', '') }}">
+    </div>
+    {% endif %}
+    {% if projects is not none %}
+    <div class="form-group">
+      <label class="form-label">Project (optional)</label>
+      <select name="project_id" class="form-control">
+        <option value="">Not tied to a project</option>
+        {% for p in projects %}<option value="{{ p.id }}" {% if v.get('project_id') == p.id %}selected{% endif %}>{{ p.name }}</option>{% endfor %}
+      </select>
+    </div>
+    {% endif %}
+  </div>
+  <div class="form-group">
+    <label class="form-label">Upload a file (PDF, Word .docx or image, up to 10 MB)</label>
+    <input type="file" name="file" class="form-control" accept=".pdf,.docx,.png,.jpg,.jpeg,.gif,.webp">
+  </div>
+  <div class="form-group">
+    <label class="form-label">Or type it here</label>
+    <textarea name="typed_text" class="form-control" rows="{{ 7 if kind == 'minutes' else 4 }}"
+              data-draft="draft_{{ current_user.username }}_{{ kind }}_{{ project_id }}">{{ v.get('typed_text', '') }}</textarea>
+  </div>
+  <button type="submit" class="btn btn-teal btn-sm">{{ 'Save Minutes' if kind == 'minutes' else 'Save Flowchart' }}</button>
+</form>
+{% endmacro %}
+
+{% macro item_list(items, project_names=none) %}
+{% for a in items %}
+<div class="report-item">
+  <div class="report-item-header">
+    <a class="report-item-name" href="{{ url_for('attachment_view', attachment_id=a.id) }}" style="color:#1C2B3A; text-decoration:none;">{{ a.title }}</a>
+    <span style="font-size:0.72rem; color:#94A3B8;">{{ a.type_label }}</span>
+  </div>
+  <div style="font-size:0.74rem; color:#64748B; margin-top:0.25rem;">
+    Uploaded by <strong>{{ a.uploaded_by }}</strong> on {{ a.uploaded_at[:16].replace('T', ' ') }}
+    {% if a.meeting_date %} &middot; Meeting date {{ a.meeting_date }}{% endif %}
+    {% if project_names is not none and a.project_id %} &middot; {{ project_names.get(a.project_id, a.project_id) }}{% endif %}
+    {% if a.filename %} &middot; {{ a.filename }}{% endif %}
+  </div>
+  <div style="display:flex; gap:0.4rem; margin-top:0.5rem; flex-wrap:wrap;">
+    <a href="{{ url_for('attachment_view', attachment_id=a.id) }}" class="btn btn-outline btn-sm">Preview</a>
+    {% if a.filename %}<a href="{{ url_for('attachment_file', attachment_id=a.id, download=1) }}" class="btn btn-outline btn-sm">Download</a>{% endif %}
+    {% if current_user.role == 'admin' or current_user.name == a.uploaded_by %}
+    <form method="POST" action="{{ url_for('attachment_delete', attachment_id=a.id) }}" onsubmit="return confirm('Delete this upload? This cannot be undone.')">
+      <button type="submit" class="btn btn-outline btn-sm" style="color:#DC2626; border-color:#FECACA;">Delete</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+{% endfor %}
+{% endmacro %}
+
+{% macro form_script() %}
+<script>
+// Check the file before sending (so typed text isn't lost), and keep a draft of typed text
+document.querySelectorAll('.attach-form').forEach(function (form) {
+  var file = form.querySelector('input[type="file"]');
+  var text = form.querySelector('textarea[name="typed_text"]');
+  var key = text.dataset.draft;
+  try {
+    if (location.search.indexOf('saved=' + form.querySelector('[name="kind"]').value) !== -1) { localStorage.removeItem(key); history.replaceState(null, '', location.pathname); }
+    if (!text.value) text.value = localStorage.getItem(key) || '';
+  } catch (e) {}
+  text.addEventListener('input', function () { try { localStorage.setItem(key, text.value); } catch (e) {} });
+  form.addEventListener('submit', function (e) {
+    var f = file.files[0];
+    var problem = '';
+    if (!f && !text.value.trim()) problem = 'Choose a file or type the content.';
+    else if (f && /\.doc$/i.test(f.name)) problem = "Old .doc files can't be previewed. Save it as .docx or PDF first.";
+    else if (f && !/\.(pdf|docx|png|jpe?g|gif|webp)$/i.test(f.name)) problem = 'Only PDF, Word (.docx) and image files can be uploaded.';
+    else if (f && f.size > 10 * 1024 * 1024) problem = 'That file is larger than 10 MB. Reduce its size and try again.';
+    if (problem) { e.preventDefault(); alert(problem); }
+  });
+});
+</script>
+{% endmacro %}

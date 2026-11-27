@@ -155,6 +155,20 @@ _SCHEMA = [
             created_at        VARCHAR(32),
             updated_at        VARCHAR(32)
         ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci""",
+    """CREATE TABLE IF NOT EXISTS attachments (
+            id            VARCHAR(64) PRIMARY KEY,
+            kind          VARCHAR(20) NOT NULL,
+            project_id    VARCHAR(64),
+            title         VARCHAR(255) NOT NULL,
+            meeting_date  VARCHAR(20),
+            typed_text    MEDIUMTEXT,
+            filename      VARCHAR(255),
+            mime          VARCHAR(120),
+            content       LONGBLOB,
+            uploaded_by   VARCHAR(120) NOT NULL,
+            uploaded_at   VARCHAR(32) NOT NULL,
+            INDEX idx_attach_kind (kind, project_id)
+        ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci""",
     """CREATE TABLE IF NOT EXISTS changes (
             id           VARCHAR(64) PRIMARY KEY,
             project_id   VARCHAR(64),
@@ -450,3 +464,60 @@ def count_audit_log():
         cur.execute("SELECT COUNT(*) AS n FROM audit_log")
         row = cur.fetchone()
         return int(row["n"] if isinstance(row, dict) else row[0])
+
+
+# ── Flowcharts and meeting minutes ─────────────────────────────────────────────
+# One row at a time (never the whole-table replace used above), and lists never
+# read the file contents.
+_ATTACH_LIST = ("id, kind, project_id, title, meeting_date, filename, mime, "
+                "uploaded_by, uploaded_at")
+
+
+def add_attachment(row):
+    cols = ["id", "kind", "project_id", "title", "meeting_date", "typed_text",
+            "filename", "mime", "content", "uploaded_by", "uploaded_at"]
+    with _db() as (conn, cur):
+        cur.execute(f"INSERT INTO attachments ({', '.join(cols)}) "
+                    f"VALUES ({', '.join(['%s'] * len(cols))})",
+                    tuple(row.get(c) for c in cols))
+
+
+def list_attachments(kind, project_id=None, limit=500, offset=0):
+    where, args = "kind=%s", [kind]
+    if project_id is not None:
+        where += " AND project_id=%s"
+        args.append(project_id)
+    with _db() as (conn, cur):
+        cur.execute(f"SELECT {_ATTACH_LIST} FROM attachments WHERE {where} "
+                    "ORDER BY uploaded_at DESC LIMIT %s OFFSET %s", (*args, limit, offset))
+        return list(cur.fetchall())
+
+
+def count_attachments(kind):
+    with _db() as (conn, cur):
+        cur.execute("SELECT COUNT(*) AS n FROM attachments WHERE kind=%s", (kind,))
+        return int(cur.fetchone()["n"])
+
+
+def get_attachment(attachment_id, with_content=False):
+    cols = _ATTACH_LIST + ", typed_text" + (", content" if with_content else "")
+    with _db() as (conn, cur):
+        cur.execute(f"SELECT {cols} FROM attachments WHERE id=%s", (attachment_id,))
+        return cur.fetchone()
+
+
+def delete_attachment(attachment_id):
+    with _db() as (conn, cur):
+        cur.execute("DELETE FROM attachments WHERE id=%s", (attachment_id,))
+
+
+def move_project_attachments(old_id, new_id):
+    with _db() as (conn, cur):
+        cur.execute("UPDATE attachments SET project_id=%s WHERE project_id=%s", (new_id, old_id))
+
+
+def remove_project_attachments(project_id):
+    """On project delete: its flowcharts go; meeting minutes are kept, just unlinked."""
+    with _db() as (conn, cur):
+        cur.execute("DELETE FROM attachments WHERE project_id=%s AND kind='flowchart'", (project_id,))
+        cur.execute("UPDATE attachments SET project_id=NULL WHERE project_id=%s", (project_id,))
