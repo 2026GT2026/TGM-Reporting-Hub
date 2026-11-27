@@ -168,6 +168,10 @@ _SCHEMA = [
             audio_filename VARCHAR(255),
             audio_mime    VARCHAR(120),
             audio         LONGBLOB,
+            transcript    MEDIUMTEXT,
+            transcript_status  VARCHAR(20),
+            transcript_error   VARCHAR(300),
+            transcript_started VARCHAR(32),
             uploaded_by   VARCHAR(120) NOT NULL,
             uploaded_at   VARCHAR(32) NOT NULL,
             INDEX idx_attach_kind (kind, project_id)
@@ -276,6 +280,10 @@ def _run_migrations(cur):
         "ALTER TABLE attachments ADD COLUMN audio_filename VARCHAR(255)",
         "ALTER TABLE attachments ADD COLUMN audio_mime VARCHAR(120)",
         "ALTER TABLE attachments ADD COLUMN audio LONGBLOB",
+        "ALTER TABLE attachments ADD COLUMN transcript MEDIUMTEXT",
+        "ALTER TABLE attachments ADD COLUMN transcript_status VARCHAR(20)",
+        "ALTER TABLE attachments ADD COLUMN transcript_error VARCHAR(300)",
+        "ALTER TABLE attachments ADD COLUMN transcript_started VARCHAR(32)",
     ]:
         try:
             cur.execute(stmt)
@@ -494,7 +502,7 @@ def count_audit_log():
 # One row at a time (never the whole-table replace used above), and lists never
 # read the file contents.
 _ATTACH_LIST = ("id, kind, project_id, title, meeting_date, filename, mime, "
-                "audio_filename, audio_mime, uploaded_by, uploaded_at")
+                "audio_filename, audio_mime, transcript_status, uploaded_by, uploaded_at")
 
 
 def _add_project_ids(cur, rows):
@@ -542,7 +550,8 @@ def count_attachments(kind):
 
 
 def get_attachment(attachment_id, with_content=False):
-    cols = _ATTACH_LIST + ", typed_text" + (", content" if with_content else "")
+    cols = (_ATTACH_LIST + ", typed_text, transcript, transcript_error, transcript_started"
+            + (", content" if with_content else ""))
     with _db() as (conn, cur):
         cur.execute(f"SELECT {cols} FROM attachments WHERE id=%s", (attachment_id,))
         row = cur.fetchone()
@@ -553,6 +562,23 @@ def get_attachment_audio(attachment_id):
     with _db() as (conn, cur):
         cur.execute("SELECT audio, audio_mime, audio_filename FROM attachments WHERE id=%s", (attachment_id,))
         return cur.fetchone()
+
+
+def start_transcript(attachment_id, started):
+    """Marks a recording as being transcribed. Any earlier text stays until new text arrives."""
+    with _db() as (conn, cur):
+        cur.execute("UPDATE attachments SET transcript_status='pending', transcript_error=NULL, "
+                    "transcript_started=%s WHERE id=%s", (started, attachment_id))
+
+
+def finish_transcript(attachment_id, text=None, error=None):
+    with _db() as (conn, cur):
+        if error:
+            cur.execute("UPDATE attachments SET transcript_status='failed', transcript_error=%s WHERE id=%s",
+                        (error[:300], attachment_id))
+        else:
+            cur.execute("UPDATE attachments SET transcript_status='done', transcript_error=NULL, "
+                        "transcript=%s WHERE id=%s", (text, attachment_id))
 
 
 def delete_attachment(attachment_id):

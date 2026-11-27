@@ -48,6 +48,12 @@
       <button type="button" class="btn btn-red btn-sm rec-stop" style="display:none;">&#9632; Stop</button>
       <span class="rec-status" style="font-size:0.78rem; color:#64748B;"></span>
     </div>
+    <div class="rec-meter" style="display:none; align-items:center; gap:8px; margin-bottom:0.4rem; font-size:0.74rem; color:#64748B;">
+      <span>Mic level</span>
+      <span style="flex:0 1 220px; height:8px; background:#E2E8F0; border-radius:4px; overflow:hidden;"><span class="rec-level" style="display:block; height:100%; width:0; background:#16A34A; transition:width 0.1s;"></span></span>
+    </div>
+    <div class="rec-warn" style="display:none; font-size:0.78rem; color:#B91C1C; margin-bottom:0.4rem;"></div>
+    <select class="form-control rec-mic" style="display:none; max-width:420px; margin-bottom:0.4rem;" aria-label="Microphone"></select>
     <input type="file" name="audio" class="form-control" accept="audio/*,.mp3,.m4a,.mp4,.wav,.ogg,.oga,.opus,.webm,.aac">
     <div class="rec-preview" style="display:none; margin-top:0.5rem;">
       <audio controls style="width:100%; max-width:420px;"></audio>
@@ -141,6 +147,55 @@ function setUpVoice(form) {
       status = q('.rec-status'), preview = q('.rec-preview'), player = q('audio'), copy = q('.rec-copy');
   var rec = null, unsaved = false, sending = false, ticker = null, seconds = 0;
   var LIMIT = 24 * 1024 * 1024;
+  var meter = q('.rec-meter'), level = q('.rec-level'), warn = q('.rec-warn'), mic = q('.rec-mic');
+  var audioCtx = null, meterTimer = null, loudest = 0;
+  var QUIET = 0.02;   // below this the microphone is picking up practically nothing
+  var NO_SOUND = 'No sound is coming from the microphone. Check it is not muted (the keyboard mic key, or Windows Settings > System > Sound > Input), or pick another microphone below, then record again.';
+
+  function say(text) { warn.textContent = text; warn.style.display = text ? 'block' : 'none'; }
+
+  // Let the user pick which microphone to use (names appear once access is allowed)
+  function listMics() {
+    if (!navigator.mediaDevices.enumerateDevices) return;
+    navigator.mediaDevices.enumerateDevices().then(function (all) {
+      var found = all.filter(function (d) { return d.kind === 'audioinput' && d.deviceId && d.label; });
+      if (!found.length) return;
+      var current = mic.value;
+      mic.innerHTML = '';
+      found.forEach(function (d) { mic.add(new Option(d.label, d.deviceId)); });
+      if (found.some(function (d) { return d.deviceId === current; })) mic.value = current;
+      mic.style.display = 'block';
+    });
+  }
+
+  // Live level bar, so it's obvious straight away whether the voice is being picked up
+  function watchLevel(stream) {
+    loudest = 0; say('');
+    var Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) { loudest = 1; return; }
+    audioCtx = new Ctx();
+    if (audioCtx.resume) audioCtx.resume();
+    var analyser = audioCtx.createAnalyser(); analyser.fftSize = 1024;
+    audioCtx.createMediaStreamSource(stream).connect(analyser);
+    var data = new Uint8Array(analyser.fftSize), ticks = 0;
+    meter.style.display = 'flex';
+    meterTimer = setInterval(function () {
+      analyser.getByteTimeDomainData(data);
+      var peak = 0;
+      for (var i = 0; i < data.length; i++) peak = Math.max(peak, Math.abs(data[i] - 128) / 128);
+      loudest = Math.max(loudest, peak);
+      level.style.width = Math.min(100, Math.round(peak * 250)) + '%';
+      ticks++;
+      if (ticks > 40 && loudest < QUIET && audioCtx.state === 'running') say(NO_SOUND);
+      else if (loudest >= QUIET) say('');
+    }, 100);
+  }
+  function stopLevel() {
+    clearInterval(meterTimer); meter.style.display = 'none';
+    var measured = audioCtx && audioCtx.state === 'running';
+    if (audioCtx) audioCtx.close(); audioCtx = null;
+    say(measured && loudest < QUIET ? 'This recording sounds silent. ' + NO_SOUND : '');
+  }
 
   function show(file) {
     if (player.src) URL.revokeObjectURL(player.src);
@@ -152,7 +207,7 @@ function setUpVoice(form) {
   input.addEventListener('change', function () { unsaved = false; status.textContent = ''; show(input.files[0]); });
   q('.rec-clear').addEventListener('click', function () {
     if (unsaved && !confirm('Remove this recording?')) return;
-    input.value = ''; unsaved = false; status.textContent = ''; show(null);
+    input.value = ''; unsaved = false; status.textContent = ''; say(''); show(null);
   });
   // A long meeting with nobody touching the screen must not trigger the idle sign-out
   setInterval(function () { if (rec || unsaved) document.dispatchEvent(new Event('mousemove')); }, 60000);
@@ -168,7 +223,11 @@ function setUpVoice(form) {
     if (rec) return;
     if (unsaved && !confirm('Replace the recording you already made?')) return;
     start.disabled = true;
-    navigator.mediaDevices.getUserMedia({audio: true}).then(function (stream) {
+    // Noise filtering is off: it tends to cut out people sitting away from the laptop
+    var wanted = {echoCancellation: false, noiseSuppression: false, autoGainControl: true};
+    if (mic.value) wanted.deviceId = {exact: mic.value};
+    navigator.mediaDevices.getUserMedia({audio: wanted}).then(function (stream) {
+      listMics();
       var type = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'].filter(function (t) { return MediaRecorder.isTypeSupported(t); })[0];
       var chunks = [], size = 0;
       var options = {audioBitsPerSecond: 32000};
@@ -181,6 +240,7 @@ function setUpVoice(form) {
       rec.onstop = function () {
         stream.getTracks().forEach(function (t) { t.stop(); });
         clearInterval(ticker);
+        stopLevel();
         var mime = (rec.mimeType || type || 'audio/webm').split(';')[0];
         var ext = mime === 'audio/mp4' ? 'm4a' : mime === 'audio/ogg' ? 'ogg' : 'webm';
         var d = new Date(), p = function (n) { return (n < 10 ? '0' : '') + n; };
@@ -193,6 +253,7 @@ function setUpVoice(form) {
         show(file);
       };
       rec.start(1000);
+      watchLevel(stream);
       seconds = 0; status.textContent = 'Recording 0:00';
       ticker = setInterval(function () {
         seconds++;

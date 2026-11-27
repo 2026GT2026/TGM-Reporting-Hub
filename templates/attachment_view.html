@@ -22,6 +22,31 @@
     <audio controls preload="metadata" src="{{ url_for('attachment_audio', attachment_id=a.id) }}" style="width:100%; max-width:460px;"></audio>
     <div><a href="{{ url_for('attachment_audio', attachment_id=a.id, download=1) }}" class="btn btn-outline btn-sm" style="margin-top:0.3rem;">Download recording</a></div>
   </div>
+
+  <div style="margin-bottom:1.2rem;">
+    <div class="detail-label">Transcript</div>
+    {% if t_status == 'pending' %}
+    <p id="transcribing" style="font-size:0.85rem; color:#D97706;">Transcribing&hellip; this can take a few minutes for a long recording. The text will appear here by itself.</p>
+    {% elif t_status == 'failed' %}
+    <p style="font-size:0.85rem; color:#B91C1C;">{{ t_error }}</p>
+    {% elif not a.transcript %}
+    <p style="font-size:0.85rem; color:#64748B;">This recording hasn't been transcribed yet.</p>
+    {% endif %}
+    {% if a.transcript %}
+    <div id="transcript-text" style="white-space:pre-wrap; font-size:0.9rem; line-height:1.6; max-height:380px; overflow-y:auto; border:1px solid #E2E8F0; border-radius:8px; padding:0.7rem 0.9rem; background:#fff;">{{ a.transcript }}</div>
+    <p style="font-size:0.74rem; color:#94A3B8; margin-top:0.3rem;">Written automatically, so check names and figures against the recording.</p>
+    {% endif %}
+    <div style="display:flex; gap:0.5rem; margin-top:0.4rem; flex-wrap:wrap;">
+      {% if a.transcript %}
+      <button type="button" class="btn btn-outline btn-sm" onclick="navigator.clipboard.writeText(document.getElementById('transcript-text').textContent).then(() => this.textContent = 'Copied')">Copy transcript</button>
+      {% endif %}
+      {% if t_status != 'pending' and (t_status != 'done' or current_user.role == 'admin' or current_user.name == a.uploaded_by) %}
+      <form method="POST" action="{{ url_for('attachment_transcribe', attachment_id=a.id) }}">
+        <button type="submit" class="btn {{ 'btn-outline' if a.transcript else 'btn-teal' }} btn-sm">{{ 'Try again' if t_status == 'failed' else ('Transcribe again' if a.transcript else 'Transcribe') }}</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
   {% endif %}
 
   {% if a.typed_text %}
@@ -40,4 +65,20 @@
   <p style="color:#B91C1C; font-size:0.85rem;">This file couldn't be previewed. Download it to open it.</p>
   {% endif %}
 </div>
+{% endblock %}
+
+{% block scripts %}
+{% if t_status == 'pending' %}
+<script>
+// Check every 5 seconds; show the result as soon as it's ready
+(function () {
+  var timer = setInterval(function () {
+    fetch('{{ url_for('attachment_transcript', attachment_id=a.id) }}')
+      .then(function (r) { return r.json(); })
+      .then(function (d) { if (d.status !== 'pending') { clearInterval(timer); location.reload(); } })
+      .catch(function () {});
+  }, 5000);
+})();
+</script>
+{% endif %}
 {% endblock %}

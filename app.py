@@ -1,5 +1,5 @@
 
-import os, json, uuid, io, re
+import os, json, uuid, io, re, threading
 from datetime import datetime, date, timedelta
 from urllib.parse import urlencode
 from functools import wraps
@@ -852,6 +852,81 @@ def _attachment_back(a):
         return url_for("project_detail", project_id=a["project_id"])
     return url_for("minutes_list")
 
+# File types the transcription service accepts, by how we stored the recording
+_TRANSCRIBE_EXT = {"audio/webm": "webm", "audio/ogg": "ogg", "audio/wav": "wav",
+                   "audio/mp4": "m4a", "audio/mpeg": "mp3"}
+_TRANSCRIBE_GIVE_UP = timedelta(minutes=15)
+
+def run_transcription(attachment_id):
+    """Turns one saved recording into text and stores the result (or why it failed)."""
+    try:
+        a = db.get_attachment_audio(attachment_id)
+        if not a or not a.get("audio"):
+            return
+        ext = _TRANSCRIBE_EXT.get(a["audio_mime"])
+        if not ext:
+            db.finish_transcript(attachment_id, error="AAC recordings can't be transcribed. Upload it as MP3 or M4A instead.")
+            return
+        if not openai_client:
+            db.finish_transcript(attachment_id, error="Transcription isn't set up on this server (no API key).")
+            return
+        audio = io.BytesIO(a["audio"])
+        audio.name = f"recording.{ext}"
+        resp = openai_client.audio.transcriptions.create(model="whisper-1", file=audio)
+        text = (resp.text or "").strip()
+        if text:
+            db.finish_transcript(attachment_id, text=text)
+        else:
+            db.finish_transcript(attachment_id, error="No speech could be made out in this recording.")
+    except Exception:
+        app.logger.exception("Transcription failed for %s", attachment_id)
+        try:
+            db.finish_transcript(attachment_id, error="The transcription service returned an error. Try again.")
+        except Exception:
+            app.logger.exception("Could not record the transcription failure for %s", attachment_id)
+
+def start_transcription(attachment_id):
+    """Runs in the background so saving stays quick, even for a long meeting."""
+    db.start_transcript(attachment_id, datetime.now().isoformat(timespec="seconds"))
+    threading.Thread(target=run_transcription, args=(attachment_id,), daemon=True).start()
+
+def transcript_state(a):
+    """(status, error) as shown to the user. A job that never finished (for example
+    the server restarted half way) counts as failed so it can be retried."""
+    status, error = a.get("transcript_status"), a.get("transcript_error")
+    if status == "pending":
+        try:
+            started = datetime.fromisoformat(a.get("transcript_started") or "")
+        except ValueError:
+            started = None
+        if not started or datetime.now() - started > _TRANSCRIBE_GIVE_UP:
+            return "failed", "It didn't finish. Try again."
+    return status, error
+
+@app.route("/attachments/<attachment_id>/transcribe", methods=["POST"])
+@login_required
+def attachment_transcribe(attachment_id):
+    a = db.get_attachment(attachment_id)
+    if not a or not a.get("audio_filename"):
+        flash("There is no recording to transcribe.", "error")
+        return redirect(url_for("minutes_list"))
+    user = session["user"]
+    status, _ = transcript_state(a)
+    if status == "done" and user.get("role") != "admin" and user["name"] != a["uploaded_by"]:
+        flash("Only the person who uploaded it or an admin can transcribe it again.", "error")
+    elif status != "pending":
+        start_transcription(attachment_id)
+        db.log_audit(user["name"], "Started transcription", a["title"])
+    return redirect(url_for("attachment_view", attachment_id=attachment_id))
+
+@app.route("/attachments/<attachment_id>/transcript")
+@login_required
+def attachment_transcript(attachment_id):
+    a = db.get_attachment(attachment_id)
+    if not a:
+        return jsonify({"status": "gone"}), 404
+    return jsonify({"status": transcript_state(a)[0]})
+
 @app.route("/minutes")
 @login_required
 def minutes_list():
@@ -913,8 +988,9 @@ def attachment_upload():
         session["attach_values"] = {"title": title, "meeting_date": meeting, "project_ids": project_ids}
         return redirect(back)
 
+    new_id = uuid.uuid4().hex[:12]
     db.add_attachment({
-        "id": uuid.uuid4().hex[:12], "kind": kind, "project_id": project_id or None,
+        "id": new_id, "kind": kind, "project_id": project_id or None,
         "title": title, "meeting_date": meeting if kind == "minutes" else None,
         "typed_text": typed or None, "filename": filename, "mime": mime, "content": content,
         "audio_filename": audio_name, "audio_mime": audio_mime, "audio": audio,
@@ -924,7 +1000,14 @@ def attachment_upload():
     what = "meeting minutes" if kind == "minutes" else "flowchart"
     db.log_audit(session["user"]["name"], f"Uploaded {what}",
                  title + (f" ({', '.join(project_ids or [project_id])})" if project_ids or project_id else ""))
-    flash(f"Saved {what}: {title}", "success")
+    msg = f"Saved {what}: {title}"
+    if audio:
+        try:
+            start_transcription(new_id)
+            msg += ". The recording is being transcribed; open Preview to read it."
+        except Exception:
+            app.logger.exception("Could not start transcription for %s", new_id)
+    flash(msg, "success")
     return redirect(back + ("?saved=" + kind))
 
 @app.route("/attachments/<attachment_id>")
@@ -942,7 +1025,9 @@ def attachment_view(attachment_id):
             app.logger.exception("Word preview failed for %s", attachment_id)
     names = {p["id"]: p["name"] for p in load_projects()}
     project_name = ", ".join(names.get(i, i) for i in a["project_ids"])
+    t_status, t_error = transcript_state(a)
     return render_template("attachment_view.html", a=a, docx_html=docx_html,
+                           t_status=t_status, t_error=t_error,
                            project_name=project_name, back_url=_attachment_back(a))
 
 @app.route("/attachments/<attachment_id>/file")
