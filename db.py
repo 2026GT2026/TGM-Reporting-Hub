@@ -89,10 +89,77 @@ def _get_pool():
 
 
 from contextlib import contextmanager
+import re as _re
+import sqlite3 as _sqlite3
+
+
+# ── Local SQLite mode ─────────────────────────────────────────────────────────
+# For running on a dev machine without MySQL: set DATABASE_URL=sqlite:///data/local.db
+# Every SQL statement in this file is written for MySQL; the cursor below
+# rewrites the few MySQL-only bits so the same statements run on SQLite.
+# Production (a mysql:// URL) never touches any of this.
+
+def _sqlite_path():
+    url = os.environ.get("DATABASE_URL", "").strip()
+    return url[len("sqlite:///"):] if url.startswith("sqlite:///") else None
+
+
+def _mysql_to_sqlite(sql):
+    s = sql.replace("%s", "?")
+    s = _re.sub(r",\s*INDEX\s+\w+\s*\((?:[^()]|\(\d+\))*\)", "", s)        # inline indexes
+    s = _re.sub(r"\)\s*CHARACTER SET \w+ COLLATE \w+\s*$", ")", s)
+    s = s.replace("BIGINT AUTO_INCREMENT PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT")
+    s = _re.sub(r"^\s*INSERT IGNORE", "INSERT OR IGNORE", s)
+    s = _re.sub(r"^\s*UPDATE IGNORE", "UPDATE OR IGNORE", s)
+    m = _re.search(r"ON DUPLICATE KEY UPDATE (.*)$", s, _re.S)
+    if m:
+        sets = _re.sub(r"(\w+)=VALUES\(\1\)", r"\1=excluded.\1", m.group(1))
+        s = s[:m.start()] + f"ON CONFLICT(id) DO UPDATE SET {sets}"
+    return s
+
+
+class _SQLiteCursor:
+    def __init__(self, conn):
+        self._cur = conn.cursor()
+
+    def execute(self, sql, args=()):
+        self._cur.execute(_mysql_to_sqlite(sql), tuple(args))
+
+    def executemany(self, sql, seq):
+        self._cur.executemany(_mysql_to_sqlite(sql), seq)
+
+    def fetchone(self):
+        row = self._cur.fetchone()
+        return dict(row) if row is not None else None
+
+    def fetchall(self):
+        return [dict(r) for r in self._cur.fetchall()]
+
+
+@contextmanager
+def _sqlite_db(path):
+    folder = os.path.dirname(path)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    conn = _sqlite3.connect(path)
+    conn.row_factory = _sqlite3.Row
+    try:
+        yield conn, _SQLiteCursor(conn)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 @contextmanager
 def _db():
+    path = _sqlite_path()
+    if path:
+        with _sqlite_db(path) as pair:
+            yield pair
+        return
     conn = _get_pool().getconn()
     broken = False
     try:
