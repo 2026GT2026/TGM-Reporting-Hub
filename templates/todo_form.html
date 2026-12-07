@@ -25,15 +25,19 @@
         </select>
       </div>
       <div class="form-group">
-        <label class="form-label">Assigned To</label>
-        <select name="assignee" class="form-control" required>
-          <option value="">Select a team member</option>
+        {% set current_assignees = split_assignees(todo.assignee) if todo else [] %}
+        <label class="form-label">Assigned To <span style="font-weight:400; color:#94A3B8;">(tick one or more)</span></label>
+        <div id="assignee_picker" class="form-control assignee-picker">
           {% for m in roster %}
-          {% if not m.disabled or (todo and todo.assignee==m.name) %}
-          <option value="{{ m.name }}" {% if todo and todo.assignee==m.name %}selected{% endif %}>{{ m.name }}{% if m.disabled %} (disabled){% endif %}</option>
+          {% if not m.disabled or m.name in current_assignees %}
+          <label class="assignee-option">
+            <input type="checkbox" name="assignee" value="{{ m.name }}" {% if m.name in current_assignees %}checked{% endif %}>
+            <span>{{ m.name }}{% if m.disabled %} <span style="color:#B91C1C;">(disabled)</span>{% endif %}</span>
+          </label>
           {% endif %}
           {% endfor %}
-        </select>
+        </div>
+        <div id="assignee_error" style="display:none; color:var(--red); font-size:0.75rem; margin-top:0.25rem;">Pick at least one team member.</div>
       </div>
     </div>
 
@@ -182,5 +186,15 @@ function updateExpectedEnd() {
   out.textContent = d.toISOString().slice(0, 10) + ' at ' + hour12 + ':' + mm + ' ' + period + ' (9am–5pm workday)';
 }
 updateExpectedEnd();
+
+// At least one team member must be ticked (checkbox groups can't use "required")
+document.getElementById('assignee_picker').closest('form').addEventListener('submit', function (e) {
+  const picked = this.querySelectorAll('input[name="assignee"]:checked').length;
+  document.getElementById('assignee_error').style.display = picked ? 'none' : 'block';
+  if (!picked) {
+    e.preventDefault();
+    document.getElementById('assignee_picker').scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+});
 </script>
 {% endblock %}

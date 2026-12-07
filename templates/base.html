@@ -322,6 +322,11 @@ th.sortable-th[data-sort-dir] .sort-indicator { color: var(--teal); font-weight:
 .data-table tbody tr:nth-child(even) { background: #FCFCFD; }
 .data-table tbody tr:hover { background: #F1F5F9; }
 .assignee-cell { display: flex; align-items: center; gap: 6px; }
+.assignee-list { display: flex; flex-direction: column; gap: 4px; }
+.assignee-picker { height: auto; max-height: 9.5rem; overflow-y: auto; padding: 0.35rem 0.5rem; }
+.assignee-option { display: flex; align-items: center; gap: 7px; padding: 0.2rem 0.2rem; font-size: 0.84rem; cursor: pointer; border-radius: 5px; }
+.assignee-option:hover { background: #F1F5F9; }
+.assignee-option input { margin: 0; cursor: pointer; }
 .avatar-circle {
   display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
   width: 22px; height: 22px; border-radius: 50%;

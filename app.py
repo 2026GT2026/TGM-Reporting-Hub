@@ -219,6 +219,19 @@ def parse_hours(raw):
     except ValueError:
         return None
 
+def split_assignees(raw):
+    """A to-do's assignee field holds one or more names, comma-separated."""
+    return [n.strip() for n in (raw or "").split(",") if n.strip()]
+
+def form_assignees():
+    """Join the ticked team members from the to-do form, keeping order and dropping repeats."""
+    names = []
+    for n in request.form.getlist("assignee"):
+        n = n.strip()
+        if n and n not in names:
+            names.append(n)
+    return ", ".join(names)
+
 def today_key():
     return date.today().isoformat()
 
@@ -1335,7 +1348,7 @@ def todo_new():
             "id": str(uuid.uuid4())[:8],
             "project_id": request.form.get("project_id",""),
             "task": request.form.get("task","").strip(),
-            "assignee": request.form.get("assignee","").strip(),
+            "assignee": form_assignees(),
             "start_date": request.form.get("start_date","").strip(),
             "start_time": request.form.get("start_time","").strip(),
             "duration_hours": parse_duration(request.form.get("duration_hours")),
@@ -1463,7 +1476,7 @@ def todo_edit(todo_id):
         t.update({
             "project_id": request.form.get("project_id",""),
             "task": request.form.get("task","").strip(),
-            "assignee": request.form.get("assignee","").strip(),
+            "assignee": form_assignees(),
             "start_date": request.form.get("start_date","").strip(),
             "start_time": request.form.get("start_time","").strip(),
             "duration_hours": parse_duration(request.form.get("duration_hours")),
@@ -1515,8 +1528,11 @@ def team():
     open_by_disabled = {}
     disabled_names = {m["name"] for m in roster if m.get("disabled")}
     for t in load_todos():
-        if t["assignee"] in disabled_names and t["status"] != "Completed":
-            open_by_disabled[t["assignee"]] = open_by_disabled.get(t["assignee"], 0) + 1
+        if t["status"] == "Completed":
+            continue
+        for name in split_assignees(t["assignee"]):
+            if name in disabled_names:
+                open_by_disabled[name] = open_by_disabled.get(name, 0) + 1
     return render_template("team.html", user=session["user"], roster=roster,
                            open_by_disabled=open_by_disabled,
                            pending_today=pending_today, submitted_today=submitted_today,
@@ -1933,7 +1949,7 @@ def disable_member():
     member["disabled_reason"] = reason
     save_roster(roster)
     open_count = sum(1 for t in load_todos()
-                     if t["assignee"] == member["name"] and t["status"] != "Completed")
+                     if member["name"] in split_assignees(t["assignee"]) and t["status"] != "Completed")
     db.log_audit(session["user"]["name"], "Disabled team member", f"{member['name']}. Reason: {reason}")
     msg = f"{member['name']} has been disabled and will be signed out on their next click."
     if open_count:
@@ -1989,7 +2005,7 @@ def inject_user():
     return {"logo_xmas": xmas,
             "current_user": session.get("user"),
             "project_color": project_color, "project_ink": project_ink,
-            "project_tint": project_tint}
+            "project_tint": project_tint, "split_assignees": split_assignees}
 
 if __name__ == "__main__":
     import os
